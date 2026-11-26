@@ -87,7 +87,12 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
 
         # Per-mask-token sampling buffers. Flattened from (num_reqs, num_spec_tokens).
-        max_num_sampled_tokens = self.max_num_reqs * self.num_speculative_steps
+        self.num_sample_positions = (
+            self.draft_model_config.hf_config.block_size
+            if vllm_config.speculative_config.tree_budget is not None
+            else self.num_speculative_steps
+        )
+        max_num_sampled_tokens = self.max_num_reqs * self.num_sample_positions
         self.sample_indices = torch.zeros(
             max_num_sampled_tokens, dtype=torch.int64, device=device
         )
@@ -400,7 +405,7 @@ class DFlashSpeculator(DraftModelSpeculator):
                 self.block_tables.cp_interleave,
                 self.parallel_drafting_token_id,
                 self.num_query_per_req,
-                self.num_speculative_steps,
+                self.num_sample_positions,
                 self.max_num_reqs,
                 self.max_num_tokens,
                 self.max_model_len,

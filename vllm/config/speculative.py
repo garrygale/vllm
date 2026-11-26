@@ -380,6 +380,9 @@ class SpeculativeConfig:
     enforce_eager: bool | None = None
     """Override the default enforce_eager from model_config"""
     # General speculative decoding control
+    tree_budget: int | None = Field(default=None, ge=2)
+    """Domino tree verification budget including the input anchor."""
+
     num_speculative_tokens: int = Field(default=None, gt=0)  # type: ignore[assignment]
     """The number of speculative tokens, if provided. It will default to the
     number in the draft model config if present, otherwise, it is required."""
@@ -612,6 +615,8 @@ class SpeculativeConfig:
         the final hidden states.
         """
         factors: list[Any] = []
+        if self.tree_budget is not None:
+            factors.append(self.tree_budget)
         # Eagle3 and extract_hidden_states affect the computation graph because
         # they return intermediate hidden states in addition to the final hidden state.
         uses_aux_hidden_states = self.method in (
@@ -1487,6 +1492,16 @@ class SpeculativeConfig:
                 if self.method in ("dflash", "dspark", "domino"):
                     self.parallel_drafting = True
 
+                if self.tree_budget is not None:
+                    if self.method != "domino":
+                        raise ValueError("tree_budget requires method=domino")
+                    node_count = self.tree_budget - 1
+                    if self.num_speculative_tokens not in (None, node_count):
+                        raise ValueError(
+                            "num_speculative_tokens must equal tree_budget - 1"
+                        )
+                    self.num_speculative_tokens = node_count
+
                 if self.num_speculative_tokens is not None and hasattr(
                     self.draft_model_config.hf_config, "num_lookahead_tokens"
                 ):
@@ -1502,7 +1517,8 @@ class SpeculativeConfig:
                         # Default to max value defined in draft model config.
                         self.num_speculative_tokens = n_predict
                     elif (
-                        self.num_speculative_tokens > n_predict
+                        self.tree_budget is None
+                        and self.num_speculative_tokens > n_predict
                         and self.num_speculative_tokens % n_predict != 0
                     ):
                         # Ensure divisibility for MTP module reuse.
@@ -1563,7 +1579,11 @@ class SpeculativeConfig:
                     )
                     if (
                         domino_block_size is None
-                        or self.num_speculative_tokens != domino_block_size
+                        or domino_block_size < 1
+                        or (
+                            self.tree_budget is None
+                            and self.num_speculative_tokens != domino_block_size
+                        )
                     ):
                         raise ValueError(
                             "Domino requires num_speculative_tokens to match "
@@ -1816,6 +1836,8 @@ class SpeculativeConfig:
 
     @model_validator(mode="after")
     def _verify_args(self) -> Self:
+        if self.tree_budget is not None and self.method != "domino":
+            raise ValueError("tree_budget requires method=domino")
         if self.tensor_parallel_size is not None:
             raise ValueError(
                 "'tensor_parallel_size' is not a valid argument in the "
@@ -1910,6 +1932,8 @@ class SpeculativeConfig:
         PARD                 draft_model   Yes      K
         ==================== ============= ======== ================
         """
+        if self.tree_budget is not None:
+            return self.draft_model_config.hf_config.block_size - 1
         num_draft_tokens = self.num_speculative_tokens
 
         if self.use_dflash():
