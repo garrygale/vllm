@@ -1,0 +1,73 @@
+任务：在 GPU 环境部署 vLLM 图像剪枝验证服务（Qwen VL 小模型）
+
+  请按以下步骤执行，每步的结果（成功/失败 + 关键输出）都要在群里回报，任何一步失败就停下来报告，不要自行发挥。
+
+  ① 拉代码
+
+  git clone -b rate-vision-v035 https://github.com/garrygale/vllm.git ~/rate_test/vllm
+  cd ~/rate_test/vllm
+
+  如果网络不通克隆失败，直接回报“克隆失败+报错原文”，不要换别的仓库。
+
+  ② 找服务器上最小的 Qwen VL 视觉模型（重要：必须是 VL 视觉模型，纯文本模型不行）
+
+  在常见权重目录里搜索：
+
+  find /data /data1 /data2 /home /models /workspace -maxdepth 4 -type d -iname "*qwen*vl*" 2>/dev/null | head -20
+
+  筛选标准（按优先级）：
+  1. 名字带 Qwen3-VL 或 Qwen3.5-VL 且参数量最小（最好 4B 左右）
+  2. 目录里有 config.json，且 config.json 的 architectures 字段包含 VL 或 ForConditionalGeneration（确保是视觉模型）
+  3. 纯文本的 Qwen3-4B / Qwen2.5 之类不能用（本分支的图像剪枝只对 VL 模型生效，纯文本模型启动会报错）
+
+  如果服务器上找不到任何 Qwen VL 模型，回报“服务器无 VL 模型”并停下，我会提供下载方式。
+
+  ③ 确认 GPU 空闲情况
+
+  nvidia-smi
+
+  选一张完全空闲的卡，记录卡号。如果所有卡都有占用，回报占用情况并停下等确认。
+
+  ④ 向群里发确认消息（必须等群内人工回复“确认”后才继续执行第⑤步）
+
+  确认消息模板：
+
+  ▎ 【部署确认】准备在 GPU 环境拉起 vLLM 验证服务：
+  ▎ - 模型：<模型完整路径或 HF 名>
+  ▎ - 分支：rate-vision-v035（vLLM 主线 + RATE 图像剪枝）
+  ▎ - 剪枝档位：先 0（基线），后 0.5
+  ▎ - 使用资源：<GPU 型号 + 卡号，单卡>
+  ▎ - 端口：8000
+  ▎   请确认是否可以启动。
+
+  ⑤ 拉起服务（基线档）
+
+  仓库根目录有现成的启动脚本 gpu_launch.sh（环境变量驱动），在仓库根目录执行：
+
+  cd ~/rate_test/vllm
+  MODEL_PATH=<第②步找到的模型路径> PRUNE_RATE=0 PORT=8000 EAGER=1 nohup bash gpu_launch.sh > serve_baseline.log 2>&1 &
+
+  说明：EAGER=1 是老卡保险项；如果 GPU 是 A100/H100 等新卡可以去掉（即不设 EAGER）。TP 不用设，4B 模型单卡足够。
+
+  ⑥ 健康检查（服务日志出现 "Application startup complete" 后执行）
+
+  curl http://127.0.0.1:8000/v1/models
+  curl http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/json' \
+    -d '{"model":"'"$(ls ~/rate_test/vllm >/dev/null && echo qwen38)"'","messages":[{"role":"user","content":"1+1=?只回答数字"}],"max_tokens":8}'
+
+  预期：第一个命令返回模型 JSON，第二个返回正常回答。
+
+  ⑦ 换 0.5 剪枝档（基线验证通过后，同样先发确认消息再执行）
+
+  kill <基线服务的进程号>
+  MODEL_PATH=<同一模型路径> PRUNE_RATE=0.5 PORT=8000 EAGER=1 nohup bash gpu_launch.sh > serve_rate05.log 2>&1 &
+
+  重启后重复第⑥步检查，并回报：启动日志里是否有 --vision-pruning-rate 0.5 生效的迹象（serve_rate05.log 开头的启动参数里能看到）。
+
+  ⑧ 最终汇报格式
+
+  ▎ 模型：<路径>
+  ▎ GPU：<型号+卡号>
+  ▎ 基线档：✅/❌（端口 8000，日志 serve_baseline.log）
+  ▎ 0.5 档：✅/❌（日志 serve_rate05.log）
+  ▎ 健康检查输出：<贴 curl 结果>
